@@ -15,9 +15,10 @@ from review.lookup import listen_session
 from session.closing import close_session
 from session.lifecycle import SessionTurns
 from session.opening import open_session
-from session.session_book import create_session_schema
-from session.storage import BusinessError, initialize_store, require_text
+from session.session_book import create_session_schema, get_session
+from session.storage import BusinessError, initialize_store, require_text, read_transaction
 from sound.output import create_output_schema
+from sound.solo import SOLO_UNAVAILABLE, create_solo_schema
 from sound.tuning import change_transposition, create_tuning_schema
 from sound.voices import create_voice_schema
 
@@ -80,17 +81,17 @@ class RehearsalHandler(BaseHTTPRequestHandler):
                 layout = register_layout(database, body.get('layout_id'), body.get('keyboards'))
                 return 201, layout.to_dict()
             case 'POST', ['sessions']:
-                return 201, open_session(database, body.get('layout_id'))
+                return 201, open_session(database, body)
             case 'POST', ['sessions', session_id, 'close']:
                 return 200, close_session(delivery, require_text(session_id, 'session_id'))
             case 'POST', ['keys', 'press']:
                 result = submit_press(delivery, body.get('session_id'), body.get('keyboard_id'),
-                                      body.get('request_id'), body.get('key'))
-                return _operation_response(result)
+                                      body.get('request_id'), body.get('key'), body.get('foreground'))
+                return _operation_response(database, result)
             case 'POST', ['keys', 'release']:
                 result = submit_release(delivery, body.get('session_id'), body.get('keyboard_id'),
                                         body.get('request_id'), body.get('press_id'))
-                return _operation_response(result)
+                return _operation_response(database, result)
             case 'POST', ['transpositions']:
                 return 200, change_transposition(database, delivery.turns, body.get('session_id'),
                                                  body.get('keyboard_id'), body.get('transposition'))
@@ -99,16 +100,23 @@ class RehearsalHandler(BaseHTTPRequestHandler):
                 if len(sessions) != 1:
                     raise BusinessError(400, 'invalid_query', 'Supply one session_id query parameter')
                 session_id = require_text(sessions[0], 'session_id')
-                return 200, lookup_operation(database, session_id, request_id).to_dict()
+                result = lookup_operation(database, session_id, request_id)
+                with read_transaction(database) as connection:
+                    solo_enabled = get_session(connection, session_id).solo_enabled
+                return 200, result.to_dict(include_foreground=solo_enabled)
             case 'GET', ['sessions', session_id, 'sound']:
                 return 200, listen_session(database, session_id)
             case _:
                 raise BusinessError(404, 'route_not_found', 'No route for this method and path')
 
 
-def _operation_response(result):
+def _operation_response(database, result):
     codes = {'completed': 200, 'pending': 202, 'rejected': 422}
-    body = result.to_dict()
+    with read_transaction(database) as connection:
+        solo_enabled = get_session(connection, result.request.session_id).solo_enabled
+    body = result.to_dict(include_foreground=solo_enabled)
+    if result.error == SOLO_UNAVAILABLE:
+        codes['rejected'] = 409
     if result.error == 'invalid_reference':
         body['message'] = 'The referenced press can no longer be released'
     return codes[result.status], body
@@ -120,6 +128,7 @@ def build_server(database, port=0, *, transport=direct_delivery, host='127.0.0.1
     initialize_store(database, (
         create_layout_schema, create_session_schema, create_request_schema,
         create_tuning_schema, create_voice_schema, create_output_schema, create_archive_schema,
+        create_solo_schema,
     ))
     server = ThreadingHTTPServer((host, port), RehearsalHandler)
     server.delivery = Delivery(database, SessionTurns(), transport)

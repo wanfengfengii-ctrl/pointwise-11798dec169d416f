@@ -6,19 +6,34 @@ from session.lifecycle import rehearsal_turn, require_active_session
 from session.storage import BusinessError, require_text, write_transaction
 
 
-def submit_press(delivery, session_id, keyboard_id, request_id, key):
+def _foreground_flag(value):
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise BusinessError(422, 'invalid_foreground', 'foreground must be a JSON boolean')
+    return value
+
+
+def submit_press(delivery, session_id, keyboard_id, request_id, key, foreground=None):
     session_id = require_text(session_id, 'session_id')
     keyboard_id = require_text(keyboard_id, 'keyboard_id')
     request_id = require_text(request_id, 'request_id')
     if type(key) is not int:
         raise BusinessError(422, 'invalid_key', 'Key must be an integer')
-    request = KeyRequest(session_id, request_id, keyboard_id, 'press', key=key)
+    foreground = _foreground_flag(foreground)
+    request = KeyRequest(session_id, request_id, keyboard_id, 'press', key=key, foreground=foreground)
     with rehearsal_turn(delivery.turns, session_id), write_transaction(delivery.database) as connection:
         result = match_request(connection, request)
         if result is None:
             session = require_active_session(connection, session_id)
             part = require_keyboard(session.roster, keyboard_id)
             require_key_in_range(part.keys, key)
+            if foreground and not session.solo_enabled:
+                raise BusinessError(422, 'invalid_foreground',
+                                    'foreground presses require a solo-enabled session')
+            if foreground and keyboard_id == session.yield_keyboard_id:
+                raise BusinessError(422, 'invalid_foreground',
+                                    'The yield keyboard cannot hold a foreground solo')
             result = reserve_request(connection, request)
     if result.status != 'pending':
         return result

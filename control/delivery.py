@@ -30,7 +30,8 @@ class Delivery:
 
 def _intent_for(request):
     if request.action == 'press':
-        return PressIntent(request.session_id, request.request_id, request.keyboard_id, request.key)
+        return PressIntent(request.session_id, request.request_id, request.keyboard_id,
+                           request.key, request.foreground)
     return ReleaseIntent(request.session_id, request.request_id, request.keyboard_id, request.press_id)
 
 

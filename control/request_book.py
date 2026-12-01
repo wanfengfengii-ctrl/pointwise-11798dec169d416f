@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from session.storage import BusinessError
+from session.storage import BusinessError, ensure_column
 
 
 @dataclass(frozen=True)
@@ -11,6 +11,7 @@ class KeyRequest:
     action: str
     key: int | None = None
     press_id: str | None = None
+    foreground: bool = False
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ class OperationResult:
     pitch: int | None = None
     error: str | None = None
 
-    def to_dict(self):
+    def to_dict(self, include_foreground=False):
         request = self.request
         body = {
             'session_id': request.session_id, 'request_id': request.request_id,
@@ -30,6 +31,8 @@ class OperationResult:
             body['key'] = request.key
         else:
             body['press_id'] = request.press_id
+        if include_foreground and request.action == 'press':
+            body['foreground'] = request.foreground
         if self.pitch is not None:
             body['pitch'] = self.pitch
         if self.error is not None:
@@ -50,6 +53,7 @@ def create_request_schema(connection):
             status TEXT NOT NULL DEFAULT 'pending',
             pitch INTEGER,
             error TEXT,
+            foreground INTEGER NOT NULL DEFAULT 0 CHECK (foreground IN (0, 1)),
             UNIQUE (session_id, request_id),
             FOREIGN KEY (session_id, keyboard_id) REFERENCES session_keyboards(session_id, keyboard_id),
             CHECK ((action = 'press' AND key IS NOT NULL AND press_id IS NULL)
@@ -62,11 +66,13 @@ def create_request_schema(connection):
     connection.execute('''
         CREATE INDEX IF NOT EXISTS key_requests_by_status ON key_requests(session_id, status, ordinal)
     ''')
+    ensure_column(connection, 'key_requests', 'foreground',
+                  "INTEGER NOT NULL DEFAULT 0 CHECK (foreground IN (0, 1))")
 
 
 def _result(row):
     request = KeyRequest(row['session_id'], row['request_id'], row['keyboard_id'], row['action'],
-                         row['key'], row['press_id'])
+                         row['key'], row['press_id'], bool(row['foreground']))
     return OperationResult(request, row['status'], row['pitch'], row['error'])
 
 
@@ -86,9 +92,10 @@ def match_request(connection, request):
 
 def reserve_request(connection, request):
     connection.execute('''
-        INSERT INTO key_requests (session_id, request_id, keyboard_id, action, key, press_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-    ''', (request.session_id, request.request_id, request.keyboard_id, request.action, request.key, request.press_id))
+        INSERT INTO key_requests (session_id, request_id, keyboard_id, action, key, press_id, foreground)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    ''', (request.session_id, request.request_id, request.keyboard_id, request.action,
+          request.key, request.press_id, 1 if request.foreground else 0))
     return OperationResult(request, 'pending')
 
 

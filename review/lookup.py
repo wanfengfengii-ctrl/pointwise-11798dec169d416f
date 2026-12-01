@@ -10,9 +10,12 @@ def listen_session(database, session_id):
         session = get_session(connection, session_id)
         if session.status == 'closed':
             return get_archive(connection, session_id).sound
-        notes = build_live_notes(connection, session_id)
-        return {
+        notes = build_live_notes(connection, session_id, session.solo_enabled)
+        view = {
             'session_id': session_id, 'status': session.status, 'pitches': notes.pitches,
             'operations': notes.operations,
             'events': [entry.to_dict() for entry in build_timeline(connection, session_id)],
         }
+        if session.solo_enabled:
+            view['muted_pitches'] = notes.muted_pitches
+        return view

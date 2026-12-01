@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from control.receipts import list_completed_operations
 from review.live_notes import build_live_notes
 from review.timeline import build_timeline
+from session.session_book import get_session
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,8 @@ def create_archive_schema(connection):
 
 
 def seal_archive(connection, session_id):
-    notes = build_live_notes(connection, session_id)
+    session = get_session(connection, session_id)
+    notes = build_live_notes(connection, session_id, session.solo_enabled)
     if notes.pitches:
         raise RuntimeError('A session must be silent before sealing')
     sound = {
@@ -35,6 +37,8 @@ def seal_archive(connection, session_id):
         'operations': notes.operations,
         'events': [entry.to_dict() for entry in build_timeline(connection, session_id)],
     }
+    if session.solo_enabled:
+        sound['muted_pitches'] = notes.muted_pitches
     archive = SessionArchive(session_id, sound, list_completed_operations(connection, session_id))
     connection.execute('INSERT INTO session_archives VALUES (?, ?, ?)',
                        (session_id, json.dumps(archive.sound), json.dumps(archive.operations)))

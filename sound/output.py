@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from session.storage import BusinessError
+from session.storage import BusinessError, ensure_column
 
 
 @dataclass(frozen=True)
@@ -13,12 +13,15 @@ class SoundOutcome:
     press_id: str | None = None
     pitch: int | None = None
     error: str | None = None
+    foreground: bool = False
 
     def identity(self):
-        return self.session_id, self.request_id, self.keyboard_id, self.action, self.key, self.press_id
+        return self.session_id, self.request_id, self.keyboard_id, self.action, self.key, self.press_id, self.foreground
 
-    def require_intent(self, keyboard_id, action, *, key=None, press_id=None):
+    def require_intent(self, keyboard_id, action, *, key=None, press_id=None, foreground=None):
         if (keyboard_id, action, key, press_id) != (self.keyboard_id, self.action, self.key, self.press_id):
+            raise BusinessError(409, 'request_conflict', 'Committed sound operation belongs to a different intent')
+        if foreground is not None and foreground != self.foreground:
             raise BusinessError(409, 'request_conflict', 'Committed sound operation belongs to a different intent')
 
 
@@ -42,6 +45,7 @@ def create_output_schema(connection):
             press_id TEXT,
             pitch INTEGER CHECK (pitch BETWEEN 0 AND 127),
             error TEXT,
+            foreground INTEGER NOT NULL DEFAULT 0 CHECK (foreground IN (0, 1)),
             UNIQUE (session_id, request_id),
             FOREIGN KEY (session_id, keyboard_id) REFERENCES session_keyboards(session_id, keyboard_id),
             CHECK ((pitch IS NULL) <> (error IS NULL))
@@ -60,11 +64,13 @@ def create_output_schema(connection):
             PRIMARY KEY (session_id, seq)
         )
     ''')
+    ensure_column(connection, 'sound_outcomes', 'foreground',
+                  "INTEGER NOT NULL DEFAULT 0 CHECK (foreground IN (0, 1))")
 
 
 def _outcome(row):
     return SoundOutcome(row['session_id'], row['request_id'], row['keyboard_id'], row['action'],
-                        row['key'], row['press_id'], row['pitch'], row['error'])
+                        row['key'], row['press_id'], row['pitch'], row['error'], bool(row['foreground']))
 
 
 def get_committed_result(connection, session_id, request_id):
@@ -76,9 +82,11 @@ def get_committed_result(connection, session_id, request_id):
 
 def save_committed_result(connection, outcome):
     connection.execute('''
-        INSERT INTO sound_outcomes (session_id, request_id, keyboard_id, action, key, press_id, pitch, error)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (*outcome.identity(), outcome.pitch, outcome.error))
+        INSERT INTO sound_outcomes
+        (session_id, request_id, keyboard_id, action, key, press_id, foreground, pitch, error)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (outcome.session_id, outcome.request_id, outcome.keyboard_id, outcome.action,
+          outcome.key, outcome.press_id, 1 if outcome.foreground else 0, outcome.pitch, outcome.error))
     return outcome
 
 

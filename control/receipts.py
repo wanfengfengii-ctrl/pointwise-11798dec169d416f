@@ -5,7 +5,7 @@ from sound.output import SoundOutcome
 
 def complete_operation(database, request, outcome: SoundOutcome):
     expected = (request.session_id, request.request_id, request.keyboard_id, request.action,
-                request.key, request.press_id)
+                request.key, request.press_id, request.foreground)
     if outcome.identity() != expected:
         raise RuntimeError('Received a sound outcome for a different intent')
     status = 'rejected' if outcome.error is not None else 'completed'

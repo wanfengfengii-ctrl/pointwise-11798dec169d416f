@@ -48,3 +48,10 @@ def initialize_store(database, schema_builders):
     with write_transaction(database) as connection:
         for create_schema in schema_builders:
             create_schema(connection)
+
+
+def ensure_column(connection, table, column, declaration):
+    """Add a column to a table created by an older schema version."""
+    present = {row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
+    if column not in present:
+        connection.execute(f'ALTER TABLE {table} ADD COLUMN {column} {declaration}')
